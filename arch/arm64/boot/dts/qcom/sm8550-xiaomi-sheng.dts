@@ -1133,6 +1133,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "TRL";
+		cirrus,dsp-part-name = "trl-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
@@ -1153,6 +1154,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "TLH";
+		cirrus,dsp-part-name = "tlh-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
@@ -1173,6 +1175,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "TLL";
+		cirrus,dsp-part-name = "tll-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
@@ -1198,6 +1201,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "BLH";
+		cirrus,dsp-part-name = "blh-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
@@ -1218,6 +1222,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "BLL";
+		cirrus,dsp-part-name = "bll-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
@@ -1238,6 +1243,7 @@
 		reset-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 		#sound-dai-cells = <0>;
 		sound-name-prefix = "BRL";
+		cirrus,dsp-part-name = "brl-cs35l43";
 		cirrus,vpbr-thld = <8>;
 		cirrus,vpbr-max-att = <3>;
 		cirrus,vpbr-atk-vol = <5>;
