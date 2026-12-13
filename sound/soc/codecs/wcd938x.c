@@ -2433,6 +2433,27 @@ zdet_complete:
 				   WCD938X_ANA_MBHC_ELECT, 0x80, 0x80);
 }
 
+static struct snd_soc_component *test_component;
+
+static int test_trigger_set(const char *val, const struct kernel_param *kp)
+{
+	uint32_t zl = 0, zr = 0;
+
+	if (!test_component)
+		return -ENODEV;
+
+	wcd938x_wcd_mbhc_calc_impedance(test_component, &zl, &zr);
+	pr_info("wcd-test: zl=%u zr=%u\n", zl, zr);
+
+	return 0;
+}
+
+static const struct kernel_param_ops test_trigger_ops = {
+	.set = test_trigger_set,
+};
+module_param_cb(test_trigger, &test_trigger_ops, NULL, 0200);
+MODULE_PARM_DESC(test_trigger, "Run one impedance measurement");
+
 static void wcd938x_mbhc_gnd_det_ctrl(struct snd_soc_component *component,
 			bool enable)
 {
@@ -2601,6 +2622,8 @@ static int wcd938x_mbhc_init(struct snd_soc_component *component)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 	struct wcd_mbhc_intr *intr_ids = &wcd938x->intr_ids;
+
+	test_component = component;
 
 	intr_ids->mbhc_sw_intr = regmap_irq_get_virq(wcd938x->irq_chip,
 						    WCD938X_IRQ_MBHC_SW_DET);
