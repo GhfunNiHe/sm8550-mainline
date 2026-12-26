@@ -109,8 +109,7 @@ struct nvt_ts_data {
 	uint8_t y_num;
 	uint16_t abs_x_max;
 	uint16_t abs_y_max;
-	uint32_t int_trigger_type;
-	int32_t irq_gpio;
+	struct gpio_desc *irq_gpiod;
 	uint32_t irq_flags;
 	int32_t reset_gpio;
 	uint32_t reset_flags;

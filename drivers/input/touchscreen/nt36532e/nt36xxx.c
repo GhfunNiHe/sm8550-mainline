@@ -19,7 +19,7 @@
 #include <linux/module.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
-#include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/poll.h>
@@ -1176,17 +1176,11 @@ return:
 static int32_t nvt_parse_dt(struct device *dev)
 {
 	struct device_node *np = dev->of_node;
-	struct gpio_desc *gpiod;
 	int32_t ret = 0;
 
-	gpiod = devm_gpiod_get(dev, "irq", GPIOD_OUT_LOW);
-	if (IS_ERR(gpiod)) {
-		NVT_ERR("devm_gpiod_get failed %ld\n", PTR_ERR(gpiod));
-		return PTR_ERR(gpiod);
-	}
-
-	ts->irq_gpio = desc_to_gpio(gpiod);
-	NVT_LOG("novatek,irq-gpio=%d\n", ts->irq_gpio);
+	ts->irq_gpiod = devm_gpiod_get(dev, "irq", GPIOD_IN);
+	if (IS_ERR(ts->irq_gpiod))
+		return PTR_ERR(ts->irq_gpiod);
 
 	ret = of_property_read_u32(np, "novatek,spi-rd-fast-addr", &SPI_RD_FAST_ADDR);
 	if (ret) {
@@ -1208,23 +1202,10 @@ static int32_t nvt_parse_dt(struct device *dev)
 #else
 static int32_t nvt_parse_dt(struct device *dev)
 {
-	ts->irq_gpio = NVTTOUCH_INT_PIN;
-	return 0;
+	ts->irq_gpiod = gpio_to_desc(NVTTOUCH_INT_PIN);
+	return ts->irq_gpiod ? 0 : -EINVAL;
 }
 #endif
-
-/*******************************************************
-Description:
-	Novatek touchscreen deconfig gpio
-
-return:
-	n.a.
-*******************************************************/
-static void nvt_gpio_deconfig(struct nvt_ts_data *ts)
-{
-	if (gpio_is_valid(ts->irq_gpio))
-		gpio_free(ts->irq_gpio);
-}
 
 static uint8_t nvt_fw_recovery(uint8_t *point_data)
 {
@@ -1575,7 +1556,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	//---parse dts---
 	ret = nvt_parse_dt(&client->dev);
 	if (ret) {
-		NVT_ERR("parse dt error\n");
+		dev_err_probe(&client->dev, ret, "Failed to read touchscreen configuration\n");
 		goto err_spi_setup;
 	}
 
@@ -1635,22 +1616,19 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	ts->abs_x_max = TOUCH_DEFAULT_MAX_WIDTH;
 	ts->abs_y_max = TOUCH_DEFAULT_MAX_HEIGHT;
 
-	ts->int_trigger_type = INT_TRIGGER_TYPE;
+	ret = gpiod_to_irq(ts->irq_gpiod);
+	if (ret < 0) {
+		dev_err_probe(&client->dev, ret, "Failed to map touchscreen IRQ\n");
+		goto err_int_request_failed;
+	}
+	client->irq = ret;
 
-	//---set int-pin & request irq---
-	client->irq = gpio_to_irq(ts->irq_gpio);
-	if (client->irq) {
-		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
-		ts->irq_enabled = true;
-		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
-				ts->int_trigger_type | IRQF_ONESHOT, NVT_SPI_NAME, ts);
-		if (ret != 0) {
-			NVT_ERR("request irq failed. ret=%d\n", ret);
-			goto err_int_request_failed;
-		} else {
-			nvt_irq_enable(false);
-			NVT_LOG("request irq %d succeed\n", client->irq);
-		}
+	ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
+				   INT_TRIGGER_TYPE | IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				   NVT_SPI_NAME, ts);
+	if (ret) {
+		dev_err_probe(&client->dev, ret, "Failed to request touchscreen IRQ\n");
+		goto err_int_request_failed;
 	}
 
 	ts->ic_state = NVT_IC_INIT;
@@ -1747,7 +1725,6 @@ err_chipvertrim_failed:
 	mutex_destroy(&ts->thp_lock);
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
-	nvt_gpio_deconfig(ts);
 err_spi_setup:
 err_ckeck_full_duplex:
 	if (ts->rbuf) {
@@ -1809,8 +1786,6 @@ static void nvt_ts_remove(struct spi_device *client)
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 	mutex_destroy(&ts->thp_lock);
-
-	nvt_gpio_deconfig(ts);
 
 	spi_set_drvdata(client, NULL);
 
