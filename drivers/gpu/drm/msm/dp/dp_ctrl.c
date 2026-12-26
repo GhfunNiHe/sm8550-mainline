@@ -2102,11 +2102,33 @@ static int msm_dp_ctrl_reinitialize_mainlink(struct msm_dp_ctrl_private *ctrl,
 	return ret;
 }
 
+static int msm_dp_ctrl_send_video(struct msm_dp_ctrl_private *ctrl,
+				  struct msm_dp_panel *panel)
+{
+	int ret;
+
+	reinit_completion(&ctrl->video_comp);
+	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
+
+	ret = msm_dp_ctrl_wait4video_ready(ctrl);
+	if (ret)
+		return ret;
+	if (!msm_dp_ctrl_mainlink_ready(ctrl))
+		return -ETIMEDOUT;
+
+	msm_dp_ctrl_enable_fec_dsc(ctrl, panel);
+
+	return 0;
+}
+
 static int msm_dp_ctrl_link_maintenance(struct msm_dp_ctrl_private *ctrl,
 					struct msm_dp_panel *panel)
 {
-	int ret = 0;
 	int training_step = DP_TRAINING_NONE;
+	int ret;
+
+	if (!ctrl->stream_clks_on[panel->stream_id])
+		return -ENOTCONN;
 
 	msm_dp_ctrl_push_idle(&ctrl->msm_dp_ctrl);
 
@@ -2115,15 +2137,11 @@ static int msm_dp_ctrl_link_maintenance(struct msm_dp_ctrl_private *ctrl,
 
 	ret = msm_dp_ctrl_setup_main_link(ctrl, panel, &training_step);
 	if (ret)
-		goto end;
+		return ret;
 
 	msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
 
-	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
-
-	ret = msm_dp_ctrl_wait4video_ready(ctrl);
-end:
-	return ret;
+	return msm_dp_ctrl_send_video(ctrl, panel);
 }
 
 #define SCRAMBLER_RESET_COUNT_VALUE		0xFC
@@ -2672,8 +2690,6 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 	 * Set up transfer unit values and set controller state to send
 	 * video.
 	 */
-	reinit_completion(&ctrl->video_comp);
-
 	msm_dp_ctrl_lane_mapping(ctrl);
 	msm_dp_setup_peripheral_flush(ctrl);
 
@@ -2686,20 +2702,13 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 
 	msm_dp_ctrl_setup_tr_unit(ctrl, panel);
 
-	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
-
-	ret = msm_dp_ctrl_wait4video_ready(ctrl);
-	if (!ret && !msm_dp_ctrl_mainlink_ready(ctrl))
-		ret = -ETIMEDOUT;
+	ret = msm_dp_ctrl_send_video(ctrl, panel);
 	if (ret) {
 		msm_dp_panel_disable_vsc_sdp(panel);
 		msm_dp_ctrl_off_pixel_clk(msm_dp_ctrl, panel->stream_id);
-		return ret;
 	}
 
-	msm_dp_ctrl_enable_fec_dsc(ctrl, panel);
-
-	return 0;
+	return ret;
 }
 
 void msm_dp_ctrl_reinit_phy(struct msm_dp_ctrl *msm_dp_ctrl)
