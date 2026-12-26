@@ -842,12 +842,13 @@ void msm_dp_display_flush_pps(struct msm_dp *dp)
 {
 	struct msm_dp_display_private *display;
 
-	if (!dp)
+	if (!dp || !dp->power_on)
 		return;
 
 	display = container_of(dp, struct msm_dp_display_private,
 				msm_dp_display);
-	msm_dp_panel_flush_pps(display->panel);
+	if (msm_dp_ctrl_stream_clks_on(display->ctrl, display->panel->stream_id))
+		msm_dp_panel_flush_pps(display->panel);
 }
 
 int msm_dp_display_get_modes(struct msm_dp *dp)
@@ -1563,8 +1564,10 @@ void msm_dp_display_atomic_enable(struct msm_dp *msm_dp_display,
 	}
 
 	rc = msm_dp_display_enable(dp, dp->panel);
-	if (rc)
+	if (rc) {
 		DRM_ERROR("DP display enable failed, rc=%d\n", rc);
+		return;
+	}
 
 	rc = msm_dp_display_post_enable(msm_dp_display);
 	if (rc) {

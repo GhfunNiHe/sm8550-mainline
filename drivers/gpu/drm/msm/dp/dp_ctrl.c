@@ -2649,7 +2649,6 @@ int msm_dp_ctrl_prepare_stream_on(struct msm_dp_ctrl *msm_dp_ctrl,
 int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *panel)
 {
 	int ret = 0;
-	bool mainlink_ready = false;
 	struct msm_dp_ctrl_private *ctrl;
 	unsigned long pixel_rate;
 
@@ -2690,16 +2689,17 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
 	msm_dp_write_link(ctrl, REG_DP_STATE_CTRL, DP_STATE_CTRL_SEND_VIDEO);
 
 	ret = msm_dp_ctrl_wait4video_ready(ctrl);
-	if (ret)
+	if (!ret && !msm_dp_ctrl_mainlink_ready(ctrl))
+		ret = -ETIMEDOUT;
+	if (ret) {
+		msm_dp_panel_disable_vsc_sdp(panel);
+		msm_dp_ctrl_off_pixel_clk(msm_dp_ctrl, panel->stream_id);
 		return ret;
+	}
 
-	mainlink_ready = msm_dp_ctrl_mainlink_ready(ctrl);
-	drm_dbg_dp(ctrl->drm_dev,
-		"mainlink %s\n", mainlink_ready ? "READY" : "NOT READY");
-	if (mainlink_ready)
-		msm_dp_ctrl_enable_fec_dsc(ctrl, panel);
+	msm_dp_ctrl_enable_fec_dsc(ctrl, panel);
 
-	return ret;
+	return 0;
 }
 
 void msm_dp_ctrl_reinit_phy(struct msm_dp_ctrl *msm_dp_ctrl)
