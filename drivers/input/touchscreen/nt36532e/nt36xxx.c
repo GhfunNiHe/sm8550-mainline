@@ -17,6 +17,7 @@
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/gpio/consumer.h>
@@ -1499,6 +1500,27 @@ static void nvt_resume_work(struct work_struct *work)
 	nvt_ts_resume(&ts_core->client->dev);
 }
 
+static void nvt_remove_thp_proc(struct nvt_ts_data *ts)
+{
+	/* Stop writers before waking readers so capture stays disabled. */
+	proc_remove(ts->thp_raw_proc);
+	WRITE_ONCE(ts->thp_capture_enabled, false);
+	wake_up_interruptible(&ts->thp_stream_wait);
+	proc_remove(ts->thp_status_proc);
+	proc_remove(ts->thp_stylus_proc);
+	proc_remove(ts->thp_stream_proc);
+}
+
+static void nvt_remove_panel_follower(struct nvt_ts_data *ts)
+{
+#ifdef CONFIG_DRM_PANEL
+	if (ts->panel_follower.panel) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.panel = NULL;
+	}
+#endif
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen driver probe function.
@@ -1569,7 +1591,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	/* If the device follows a DRM panel, configure panel follower */
 	if (drm_is_panel_follower(&client->dev)) {
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		devm_drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		ret = drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		if (ret) {
+			dev_err_probe(&client->dev, ret, "Failed to follow the display panel\n");
+			goto err_panelwait_failed;
+		}
 	}
 #endif
 
@@ -1579,7 +1605,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	// need 10ms delay after POR(power on reset)
 	msleep(10);
 
-	while (!ts->panel_on) {
+	while (!READ_ONCE(ts->panel_on)) {
 		if(retry_count > 5) {
 			ret = -EPROBE_DEFER;
 			NVT_LOG("panel wait failed, ret=%d\n", ret);
@@ -1643,8 +1669,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		goto err_create_nvt_fwu_wq_failed;
 	}
 	INIT_DELAYED_WORK(&ts->nvt_fwu_work, Boot_Update_Firmware);
-	// please make sure boot update start after display reset(RESX) sequence
-	queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, 0);
 #endif
 
 	ts->event_wq = alloc_workqueue("nvt-event-queue",
@@ -1681,22 +1705,23 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		goto err_create_thp_proc;
 	}
 
-	bTouchIsAwake = 1;
+	/* A panel transition can race probe after the initial panel wait. */
+	mutex_lock(&ts->lock);
+	ts->probe_complete = true;
+	if (ts->panel_on) {
+		bTouchIsAwake = 1;
+#if BOOT_UPDATE_FIRMWARE
+		queue_delayed_work(nvt_fwu_wq, &ts->nvt_fwu_work, 0);
+#endif
+		nvt_irq_enable(true);
+	}
+	mutex_unlock(&ts->lock);
 	NVT_LOG("end\n");
-
-	nvt_irq_enable(true);
 
 	return 0;
 
 err_create_thp_proc:
-	if (ts->thp_status_proc)
-		proc_remove(ts->thp_status_proc);
-	if (ts->thp_stylus_proc)
-		proc_remove(ts->thp_stylus_proc);
-	if (ts->thp_stream_proc)
-		proc_remove(ts->thp_stream_proc);
-	if (ts->thp_raw_proc)
-		proc_remove(ts->thp_raw_proc);
+	nvt_remove_thp_proc(ts);
 	power_supply_unreg_notifier(&ts->power_supply_notifier);
 	ts->power_supply_registered = false;
 	cancel_work_sync(&ts->power_supply_work);
@@ -1718,6 +1743,7 @@ err_create_nvt_fwu_wq_failed:
 err_int_request_failed:
 err_panelwait_failed:
 err_chipvertrim_failed:
+	nvt_remove_panel_follower(ts);
 	vfree(ts->thp_stream_buf);
 	ts->thp_stream_buf = NULL;
 	kfree(ts->thp_frame);
@@ -1727,6 +1753,7 @@ err_chipvertrim_failed:
 	mutex_destroy(&ts->lock);
 err_spi_setup:
 err_ckeck_full_duplex:
+	spi_set_drvdata(client, NULL);
 	if (ts->rbuf) {
 		kfree(ts->rbuf);
 		ts->rbuf = NULL;
@@ -1744,6 +1771,33 @@ err_malloc_xbuf:
 	return ret;
 }
 
+static void nvt_stop(struct nvt_ts_data *ts)
+{
+	if (!ts->event_wq)
+		return;
+
+	nvt_remove_thp_proc(ts);
+	nvt_remove_panel_follower(ts);
+	nvt_irq_enable(false);
+	WRITE_ONCE(bTouchIsAwake, 0);
+
+#if BOOT_UPDATE_FIRMWARE
+	if (nvt_fwu_wq) {
+		cancel_delayed_work_sync(&ts->nvt_fwu_work);
+		destroy_workqueue(nvt_fwu_wq);
+		nvt_fwu_wq = NULL;
+	}
+#endif
+
+	if (ts->power_supply_registered) {
+		power_supply_unreg_notifier(&ts->power_supply_notifier);
+		ts->power_supply_registered = false;
+	}
+	cancel_work_sync(&ts->power_supply_work);
+	destroy_workqueue(ts->event_wq);
+	ts->event_wq = NULL;
+}
+
 /*******************************************************
 Description:
 	Novatek touchscreen driver release function.
@@ -1755,34 +1809,10 @@ static void nvt_ts_remove(struct spi_device *client)
 {
 	NVT_LOG("Removing driver...\n");
 
-	bTouchIsAwake = 0;
-	WRITE_ONCE(ts->thp_capture_enabled, false);
-	wake_up_interruptible(&ts->thp_stream_wait);
-	proc_remove(ts->thp_status_proc);
-	proc_remove(ts->thp_stylus_proc);
-	proc_remove(ts->thp_stream_proc);
-	proc_remove(ts->thp_raw_proc);
-	if (ts->power_supply_registered) {
-		power_supply_unreg_notifier(&ts->power_supply_notifier);
-		ts->power_supply_registered = false;
-	}
-	cancel_work_sync(&ts->power_supply_work);
-	mutex_destroy(&ts->power_supply_lock);
-
-	destroy_workqueue(ts->event_wq);
-	ts->event_wq = NULL;
-
-#if BOOT_UPDATE_FIRMWARE
-	if (nvt_fwu_wq) {
-		cancel_delayed_work_sync(&ts->nvt_fwu_work);
-		destroy_workqueue(nvt_fwu_wq);
-		nvt_fwu_wq = NULL;
-	}
-#endif
-
-	nvt_irq_enable(false);
+	nvt_stop(ts);
 	free_irq(client->irq, ts);
 
+	mutex_destroy(&ts->power_supply_lock);
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 	mutex_destroy(&ts->thp_lock);
@@ -1816,23 +1846,7 @@ static void nvt_ts_shutdown(struct spi_device *client)
 {
 	NVT_LOG("Shutdown driver...\n");
 
-	nvt_irq_enable(false);
-	if (ts->power_supply_registered) {
-		power_supply_unreg_notifier(&ts->power_supply_notifier);
-		ts->power_supply_registered = false;
-	}
-	cancel_work_sync(&ts->power_supply_work);
-
-	destroy_workqueue(ts->event_wq);
-	ts->event_wq = NULL;
-
-#if BOOT_UPDATE_FIRMWARE
-	if (nvt_fwu_wq) {
-		cancel_delayed_work_sync(&ts->nvt_fwu_work);
-		destroy_workqueue(nvt_fwu_wq);
-		nvt_fwu_wq = NULL;
-	}
-#endif
+	nvt_stop(ts);
 }
 
 /*******************************************************
@@ -1939,15 +1953,21 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 
 #if defined(CONFIG_DRM_PANEL)
+/* During probe only record the panel state. The work items may not exist yet. */
+static bool nvt_set_panel_state(struct nvt_ts_data *ts, bool on)
+{
+	guard(mutex)(&ts->lock);
+
+	WRITE_ONCE(ts->panel_on, on);
+	return ts->probe_complete;
+}
+
 static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
-	ts->panel_on = true;
-
-	if (!ts->event_wq) {
+	if (!nvt_set_panel_state(ts, true))
 		return 0;
-	}
 
 	flush_workqueue(ts->event_wq);
 	queue_work(ts->event_wq, &ts->resume_work);
@@ -1959,10 +1979,10 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
-	ts->panel_on = false;
+	if (!nvt_set_panel_state(ts, false))
+		return 0;
 
-	if (ts->event_wq)
-		flush_workqueue(ts->event_wq);
+	flush_workqueue(ts->event_wq);
 	return nvt_ts_suspend(&ts->client->dev);
 }
 

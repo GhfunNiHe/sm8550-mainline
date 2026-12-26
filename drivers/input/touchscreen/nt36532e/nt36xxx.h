@@ -136,6 +136,7 @@ struct nvt_ts_data {
 	int power_supply_status;
 	bool power_supply_registered;
 	bool panel_on;
+	bool probe_complete;
 	struct mutex thp_lock; /* protects the frame buffer and stream FIFO */
 	u8 *thp_frame;
 	bool thp_capture_enabled;
