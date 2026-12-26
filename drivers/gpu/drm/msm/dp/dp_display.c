@@ -52,6 +52,7 @@ struct msm_dp_display_private {
 	/* state variables */
 	bool core_initialized;
 	bool phy_initialized;
+	bool link_pm_active;
 	bool audio_supported;
 
 	struct mutex plugged_lock;
@@ -637,14 +638,18 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 
 	drm_dbg_dp(dp->drm_dev, "sink_count=%d\n", dp->link->sink_count);
 
-	if (msm_dp_display->is_edp)
-		msm_dp_hpd_plug_handle(dp);
+	if (msm_dp_display->is_edp) {
+		rc = msm_dp_hpd_plug_handle(dp);
+		if (rc)
+			return rc;
+	}
 
 	rc = pm_runtime_resume_and_get(&msm_dp_display->pdev->dev);
 	if (rc) {
 		DRM_ERROR("failed to pm_runtime_resume\n");
 		return rc;
 	}
+	dp->link_pm_active = true;
 
 	if (dp->link->sink_count == 0)
 		return -ENOTCONN;
@@ -727,7 +732,8 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
 
-	if (!msm_dp_display->power_on)
+	if (!msm_dp_display->power_on ||
+	    !msm_dp_ctrl_stream_clks_on(dp->ctrl, msm_dp_panel->stream_id))
 		return 0;
 
 	msm_dp_panel_disable_vsc_sdp(msm_dp_panel);
@@ -1589,7 +1595,8 @@ void msm_dp_display_atomic_disable(struct msm_dp *dp)
 	 * TrustZone-level SOCCP/ADSP force-stop and a silent SoC reset.
 	 * There is nothing to push idle, so leave it alone.
 	 */
-	if (!dp->power_on)
+	if (!dp->power_on || !msm_dp_ctrl_stream_clks_on(msm_dp_display->ctrl,
+							msm_dp_display->panel->stream_id))
 		return;
 
 	msm_dp_ctrl_push_idle(msm_dp_display->ctrl);
@@ -1599,19 +1606,24 @@ static void msm_dp_display_unprepare(struct msm_dp_display_private *dp)
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
 
+	/* Atomic post-disable also runs when prepare failed before resume. */
+	if (!dp->link_pm_active)
+		return;
+
 	/* dongle is still connected but sinks are disconnected */
-	if (dp->link->sink_count == 0)
+	if (!dp->link->sink_count && dp->phy_initialized)
 		msm_dp_link_psm_config(dp->link, &dp->panel->link_info, true);
 
 	msm_dp_ctrl_off_link(dp->ctrl, dp->panel);
 
-	if (dp->link->sink_count == 0)
+	if (!dp->link->sink_count && dp->phy_initialized)
 		/* re-init the PHY so that we can listen to Dongle disconnect */
 		msm_dp_ctrl_reinit_phy(dp->ctrl);
 	else
 		msm_dp_display_host_phy_exit(dp);
 
 	msm_dp_display->power_on = false;
+	dp->link_pm_active = false;
 
 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
 
