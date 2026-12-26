@@ -403,13 +403,6 @@ static int nt36532e_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-static void nt36532e_remove(struct mipi_dsi_device *dsi)
-{
-	struct panel_info *pinfo = mipi_dsi_get_drvdata(dsi);
-
-	drm_panel_remove(&pinfo->panel);
-}
-
 static int nt36532e_get_modes(struct drm_panel *panel,
 			       struct drm_connector *connector)
 {
@@ -634,7 +627,6 @@ static int nt36532e_probe(struct mipi_dsi_device *dsi)
 	}
 
 	pinfo->dsi[0] = dsi;
-	mipi_dsi_set_drvdata(dsi, pinfo);
 
 	ret = drm_of_get_panel_orientation(dev->of_node, &pinfo->orientation);
 	if (ret < 0) {
@@ -648,7 +640,9 @@ static int nt36532e_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get backlight\n");
 
-	drm_panel_add(&pinfo->panel);
+	ret = devm_drm_panel_add(dev, &pinfo->panel);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < DSI_NUM_MIN + pinfo->desc->is_dual_dsi; i++) {
 		pinfo->dsi[i]->lanes = pinfo->desc->lanes;
@@ -675,7 +669,6 @@ MODULE_DEVICE_TABLE(of, nt36532e_of_match);
 
 static struct mipi_dsi_driver nt36532e_driver = {
 	.probe = nt36532e_probe,
-	.remove = nt36532e_remove,
 	.driver = {
 		.name = "panel-novatek-nt36532e",
 		.of_match_table = nt36532e_of_match,
